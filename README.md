@@ -17,9 +17,11 @@ If Git is unavailable, download https://github.com/yangwu91/muse-discord-bridge/
 
 For an existing installation, get the latest files from the same repository and use the existing project directory. Preserve the configuration, token file, and state directory.
 
-In the project directory, follow README.md. Run bash deploy/install.sh --prepare to prepare the environment and seed config/bridge.json. Use my authorized Discord server, channel, and bot IDs and the path to my existing bot token file. Ask for any missing IDs or the token file path. If I need to supply a token, ask me to save it in a file in your environment. Start the bridge with bash deploy/install.sh.
+In the project directory, follow README.md. Run bash deploy/install.sh --prepare to prepare the environment and seed config/bridge.json. Use my authorized Discord server, channel, and bot IDs and the path to my existing bot token file. Ask for any missing IDs or the token file path. If I need to supply a token, ask me to save it in a file in your environment.
 
-Register or update the 15-second Muse inbox hook using deploy/hooks/discord-inbox.sh and deploy/hooks/worker.md. Register or update the native Muse scheduled job from deploy/cron/recovery.md to check recovery every 10 minutes. Use the project's absolute path in the persistent workspace for both. Verify the bot identity, Gateway connection, and history reconciliation. Dry-run the inbox hook and run the recovery job once. Tell me the setup result. Keep routine recovery silent and report failures without exposing credentials.
+Set up the guardian as part of the installation. Run bash deploy/install.sh to install, enable, and start the system-level muse-discord-bridge.service. A Muse machine replacement can remove that service unit. In Muse's native scheduler, create or update the persistent job muse-discord-bridge-recovery to run every 10 minutes (*/10 * * * *). Use deploy/cron/recovery.md and configure the job to call bash with the absolute path to deploy/recover.sh in your persistent workspace. Verify that both the service and the platform job are enabled. Run the saved job once and confirm recovery exit code 0, a fresh Gateway heartbeat, and completed history reconciliation. Keep successful checks and recovery silent. Report recovery failures after retrying and fatal problems once per cause without exposing credentials.
+
+Register or update the 15-second Muse inbox hook using the absolute project path, deploy/hooks/discord-inbox.sh, and deploy/hooks/worker.md. Dry-run the hook, verify the bot identity, and tell me the installation and guardian check results.
 ```
 
 ## Before you install
@@ -57,15 +59,19 @@ Edit the generated `config/bridge.json`. One configuration covers one text chann
 | `proxy` | HTTP(S) proxy for outbound traffic. Leave empty to use the process environment |
 | `fastpath` | Controls the automatic reply to simple availability checks, extra trigger phrases, and cooldown |
 
-```bash
-bash deploy/install.sh
-bash deploy/recover.sh
-```
+### Set up the guardian
 
-### Register the Muse hook and recovery job
+A Muse machine replacement can stop the listener, remove its installed systemd unit from `/etc/systemd/system/`, and leave the virtual environment unusable. Use persistent paths for the project, configuration, state directory, and separate token file. The systemd service restarts the listener when it crashes. The Muse platform job survives machine replacement and can reinstall the service.
 
-1. Register `muse-discord-bridge-inbox` as a Muse hook that runs every 15 seconds. Use the [inbox script](deploy/hooks/discord-inbox.sh) and the [worker instructions](deploy/hooks/worker.md). If Muse requires a script under `~/hooks/scripts/`, create a launcher there that runs `exec bash '/absolute/project/path/deploy/hooks/discord-inbox.sh'`.
-2. Register the native Muse recovery job every 10 minutes using the [recovery template](deploy/cron/recovery.md). Both registrations need the project's absolute path in the persistent workspace. Successful recovery exits silently.
+1. Install the **system-level** service from the project root with `bash deploy/install.sh`. The installer prepares the virtual environment, renders the [systemd unit](deploy/systemd/muse-discord-bridge.service) for the actual path and user, reloads systemd, and enables and starts `muse-discord-bridge.service`. The unit uses `Restart=always` and `WantedBy=default.target`.
+2. In **Muse's native scheduler**, look for `muse-discord-bridge-recovery` and create or update the job for every 10 minutes (`*/10 * * * *`). Use the [recovery job template](deploy/cron/recovery.md). Set the command to `bash '/absolute/project/path/deploy/recover.sh'` with the actual path in the persistent workspace.
+3. Confirm that `systemctl is-enabled muse-discord-bridge.service` reports `enabled` and that the job appears enabled in the Muse scheduler. Run the saved job once. A healthy check or successful recovery exits with code `0` and stays silent. Code `1` reports a recovery failure. Code `2` reports a fatal problem that requires attention. Configure the job to report each failure reason once until recovery.
+
+`deploy/recover.sh` locks out overlapping runs, reinstalls the environment and unit when needed, and starts the listener. It verifies the current systemd PID and InvocationID, a fresh Gateway heartbeat, and `ready=true` and `history_ready=true` in the gateway status. You can rehearse machine replacement in an isolated test installation by running the saved job with the unit absent and checking that the job recreates it and restores gateway health.
+
+### Register the Muse inbox hook
+
+Register `muse-discord-bridge-inbox` as a Muse hook that runs every 15 seconds. Use the [inbox script](deploy/hooks/discord-inbox.sh) and the [worker instructions](deploy/hooks/worker.md) with the project's absolute path. If Muse requires a script under `~/hooks/scripts/`, create a launcher there that runs `exec bash '/absolute/project/path/deploy/hooks/discord-inbox.sh'`.
 
 When upgrading, keep `config/bridge.json`, the token file, and the state directory. Check your configured quick reply and update the hook, worker instructions, and recovery job. Use a separate `state_dir` when changing the Discord server, channel, or bot.
 

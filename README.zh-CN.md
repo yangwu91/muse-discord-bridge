@@ -17,9 +17,11 @@ git clone https://github.com/yangwu91/muse-discord-bridge.git
 
 已有安装时，从同一仓库获取新版文件，在原项目目录中更新，保留配置、token 文件和状态目录。
 
-进入项目目录，按 README.zh-CN.md 操作。先运行 bash deploy/install.sh --prepare 准备环境和生成 config/bridge.json，使用我授权的 Discord 服务器、频道、Bot ID 和现有的 token 文件路径。缺少 ID 或 token 文件路径时向我确认。需要 token 时，请让我在你的环境中保存到文件。运行 bash deploy/install.sh 启动监听。
+进入项目目录，按 README.zh-CN.md 操作。先运行 bash deploy/install.sh --prepare 准备环境和生成 config/bridge.json，使用我授权的 Discord 服务器、频道、Bot ID 和现有的 token 文件路径。缺少 ID 或 token 文件路径时向我确认。需要 token 时，请让我在你的环境中保存到文件。
 
-用 deploy/hooks/discord-inbox.sh 和 deploy/hooks/worker.md 创建或更新每 15 秒一次的 Muse 收件钩子，再按 deploy/cron/recovery.md 创建或更新每 10 分钟一次的 Muse 平台定时看守。两者都使用持久工作区内项目的绝对路径。核对 Bot 身份、网关连接和历史回补，试运行收件钩子和看守各一次，告诉我安装结果。日常恢复成功时静默，失败时简短报告并隐去密钥。
+把守护部署作为安装的一部分。运行 bash deploy/install.sh 安装、启用并启动系统级服务 muse-discord-bridge.service。Muse 整机替换时可能清掉这个服务定义。在 Muse 平台自带的调度器中，创建或更新能跨机器刷新保留的 muse-discord-bridge-recovery，每 10 分钟运行一次（*/10 * * * *）。按 deploy/cron/recovery.md 填写任务正文，用 Bash 调用持久工作区里 deploy/recover.sh 的绝对路径。确认服务和平台任务都已启用，手动运行一次已保存的看守，核对退出码 0、网关心跳和历史回补。日常检查和恢复成功时静默，重试失败或致命配置问题按原因只报一次，报告时隐去密钥。
+
+用项目的绝对路径、deploy/hooks/discord-inbox.sh 和 deploy/hooks/worker.md 创建或更新每 15 秒一次的 Muse 收件钩子。试运行钩子、核对 Bot 身份，并告诉我安装和守护验收结果。
 ```
 
 ## 安装前准备
@@ -57,15 +59,19 @@ bash deploy/install.sh --prepare
 | `proxy` | Muse 出网需要的 HTTP(S) 代理地址，留空时沿用进程环境 |
 | `fastpath` | 可配置主频道简单问候的快捷回复、额外触发词和冷却时间 |
 
-```bash
-bash deploy/install.sh
-bash deploy/recover.sh
-```
+### 搭建守护
 
-### 注册 Muse 收件钩子和看守任务
+Muse 整机替换时，监听进程会停止，`/etc/systemd/system/` 里的服务定义可能丢失，虚拟环境也可能需要重建。源码、配置、状态目录和独立的 token 文件都使用能跨刷新保留的路径。systemd 负责监听进程崩溃后的重启，Muse 平台定时任务在整机替换后负责把服务装回去。
 
-1. 在 Muse 平台注册每 15 秒运行一次的收件钩子 `muse-discord-bridge-inbox`，使用 [收件脚本](deploy/hooks/discord-inbox.sh) 和 [worker 指令](deploy/hooks/worker.md)。如果平台要求脚本放在 `~/hooks/scripts/`，在那里创建一个入口，用 `exec bash '/项目绝对路径/deploy/hooks/discord-inbox.sh'` 调用项目原脚本。
-2. 按 [看守模板](deploy/cron/recovery.md) 注册每 10 分钟运行一次的平台定时任务。钩子和定时任务都使用项目的持久化绝对路径。看守成功时静默退出。
+1. 在项目目录运行 `bash deploy/install.sh` 安装**系统级**服务。脚本准备虚拟环境，按实际路径和运行用户生成 [systemd unit](deploy/systemd/muse-discord-bridge.service)，重新加载 systemd，启用并启动 `muse-discord-bridge.service`。服务通过 `Restart=always` 自动重启，随 `default.target` 启动。
+2. 在 **Muse 平台自带的调度器**中查找 `muse-discord-bridge-recovery`，已有就更新，缺失就创建。频率设为每 10 分钟一次（`*/10 * * * *`），按 [看守模板](deploy/cron/recovery.md) 填写任务正文。命令用 `bash '/项目绝对路径/deploy/recover.sh'`，把路径换成持久工作区中的实际路径。
+3. 用 `systemctl is-enabled muse-discord-bridge.service` 确认服务为 `enabled`，在 Muse 调度器里确认任务已启用，再手动运行一次已保存的任务。退出码 `0` 表示健康或恢复成功，静默结束。退出码 `1` 报告恢复失败，`2` 报告需要处理的致命问题。同一个原因在恢复前只报告一次。
+
+`deploy/recover.sh` 用锁避免重复恢复，按需重建虚拟环境和服务，并启动监听器。就绪核验会比对当前 systemd 进程的 PID 和 InvocationID，检查网关心跳以及状态里的 `ready=true` 和 `history_ready=true`。可以在独立的测试安装中模拟 unit 缺失，运行平台任务，确认它能重建服务并恢复网关健康。
+
+### 注册 Muse 收件钩子
+
+在 Muse 平台注册每 15 秒运行一次的收件钩子 `muse-discord-bridge-inbox`，使用项目的绝对路径、[收件脚本](deploy/hooks/discord-inbox.sh) 和 [worker 指令](deploy/hooks/worker.md)。如果平台要求脚本放在 `~/hooks/scripts/`，在那里创建一个入口，用 `exec bash '/项目绝对路径/deploy/hooks/discord-inbox.sh'` 调用项目原脚本。
 
 从旧版升级时，保留现有 `config/bridge.json`、token 文件和状态目录，检查已配置的快捷回复并更新收件钩子、worker 指令和定时任务。切换服务器、频道或 Bot 时，为新配置分配新的 `state_dir`。
 
