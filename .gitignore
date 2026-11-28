@@ -1,0 +1,12 @@
+.venv/
+/state/*
+!/state/.gitkeep
+/config/bridge.json
+/dist/
+/[Aa][Gg][Ee][Nn][Tt][Ss].md
+*.key
+.env
+.env.*
+.DS_Store
+__pycache__/
+*.pyc

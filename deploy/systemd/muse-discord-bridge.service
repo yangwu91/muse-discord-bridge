@@ -1,0 +1,16 @@
+[Unit]
+Description=Muse Discord Bridge Gateway listener
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=@SERVICE_USER@
+UMask=0077
+ExecStart=@EXECUTABLE@ @LISTENER@
+Restart=always
+RestartSec=5
+TimeoutStopSec=15
+
+[Install]
+WantedBy=default.target

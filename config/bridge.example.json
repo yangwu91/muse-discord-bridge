@@ -1,0 +1,17 @@
+{
+  "guild_id": "YOUR_SERVER_ID",
+  "channel_id": "YOUR_CHANNEL_ID",
+  "bot_user_id": "YOUR_BOT_USER_ID",
+  "owner_user_id": "YOUR_USER_ID",
+  "allowed_user_ids": [],
+  "allowed_bot_ids": [],
+  "token_file": "~/.config/muse-discord-bridge/discord.key",
+  "state_dir": "state",
+  "proxy": "",
+  "fastpath": {
+    "enabled": true,
+    "cooldown_secs": 30,
+    "presence_phrases": [],
+    "reply": "在，机器人在线 ✅"
+  }
+}
