@@ -5,7 +5,7 @@
 ## 安装前准备
 
 1. 在 [Discord Developer Portal](https://discord.com/developers/applications) 创建应用和 Bot，开启 **Message Content Intent**。用 `bot` scope 把 Bot 邀请进服务器，在协作频道授予 **View Channel**、**Send Messages**、**Read Message History**、**Create Public Threads** 和 **Send Messages in Threads**。使用私有子区时，还需要 Bot 加入相应子区，并按需授予 **Create Private Threads**。
-2. 在 Discord 的「设置 → 高级」打开开发者模式，复制服务器、文本频道、Bot 用户和你的用户 ID。每个 Muse 实例使用独立的 Bot。把 Bot token 的原始值放进 Muse 能持久保存的密钥文件，权限设为 `600`。`token_file` 填文件路径。
+2. 在 Discord 的「设置 → 高级」打开开发者模式，复制服务器、文本频道和 Bot 用户的 ID。每个 Muse 实例使用独立的 Bot。把 Bot token 的原始值放进 Muse 能持久保存的密钥文件，权限设为 `600`。`token_file` 填文件路径。
 3. 把项目 ZIP 附给 Muse，或提供它已经能访问的项目路径。项目需要放在 Muse 机器刷新后会保留的工作区。
 
 ## 复制给 Muse
@@ -25,9 +25,9 @@ bash deploy/install.sh --prepare
 | 设置 | 填写内容 |
 | --- | --- |
 | `guild_id`、`channel_id` | Discord 服务器和协作频道的数字 ID |
-| `bot_user_id`、`owner_user_id` | Bot 用户 ID 和你的 Discord 用户 ID |
-| `allowed_user_ids` | 可额外唤醒 Muse 的成员 ID 列表。清空成员列表和 `owner_user_id` 时，频道内的人类成员都可使用 |
-| `allowed_bot_ids` | 可与 Muse 互派任务的机器人 ID 列表，默认为空 |
+| `bot_user_id` | Discord Bot 的用户 ID |
+| `allowed_user_ids` | 默认为空列表，频道成员都可唤醒 Muse。填入成员 ID 时只允许指定成员 |
+| `allowed_bot_ids` | 默认为 `null`，频道内其他 Bot 都可通过 @ 或直接回复唤醒 Muse。填入 Bot ID 时只允许指定 Bot，空列表会关闭 Bot 唤醒 |
 | `token_file`、`state_dir` | 裸 token 文件和状态目录。相对路径从项目根目录解析，默认状态目录为 `state/` |
 | `proxy` | Muse 出网需要的 HTTP(S) 代理地址；留空时沿用进程环境 |
 | `fastpath` | 可配置主频道简单在线问候的快捷回复、额外触发词和冷却时间 |
@@ -41,12 +41,14 @@ bash deploy/recover.sh
 
 从旧版升级时，保留现有 `config/bridge.json`、token 文件和状态，检查旧配置中的快捷回复是否仍适用。用新版脚本更新收件钩子、worker 和定时任务，让 worker 使用带过期时间的认领接口。切换服务器、频道或 Bot 时，为新配置分配新的 `state_dir`。
 
+已有配置采用开放默认值时，删除旧的 `owner_user_id`，将 `allowed_user_ids` 设为 `[]`、`allowed_bot_ids` 设为 `null`，然后重启监听服务。
+
 ## 在 Discord 里使用
 
 - **确认连接**。在主频道发 `@你的机器人 在吗？`。默认的快捷回复适用于纯问候，实质请求会进入 Muse worker。
 - **提问或派单**。例如发 `@你的机器人 请整理这周的会议决议，列出负责人和截止日期`。短问题在原消息下回复，长任务在对应子区确认、汇报和交付。
-- **追问或调整要求**。在人类成员有权限的情况下，直接在任务子区继续讨论。主频道也支持直接回复机器人原消息。
-- **委派给协作者**。让 Muse 在任务子区 @ 具体成员或机器人，并说明交付要求。机器人之间互派任务时，各自的桥接配置需允许对方；回来交付时明确 @ Muse，或回复 Muse 发出的任务消息。
+- **追问或调整要求**。频道成员可直接在任务子区继续讨论。主频道也支持直接回复机器人原消息。
+- **委派给协作者**。让 Muse 在任务子区 @ 具体成员或机器人，并说明交付要求。机器人之间互派任务和交付时，明确 @ 对方或直接回复对方发出的任务消息。
 
 刚安装时从当前时间开始接收。已运行的安装会在重连后尝试补收主频道、可见的活跃子区、公开归档子区及 Bot 已加入的私有归档子区。离线期间已删除或失去读取权限的消息可能无法补收。任务响应时间取决于 Muse worker。
 
@@ -67,4 +69,4 @@ bash deploy/recover.sh
 
 - `systemctl status muse-discord-bridge.service` 查看服务状态，`journalctl -u muse-discord-bridge.service -n 50 --no-pager` 查看日志。
 - 在配置的状态目录查看 `gateway_status.json`。正常时 `ready` 和 `history_ready` 都为 `true`。`4004` 指向 Bot token，`4013` 或 `4014` 指向 Gateway intents。修正后用 `systemctl restart muse-discord-bridge.service` 重启。
-- 网关就绪但任务没有回应时，检查发件人是否获准、主频道消息是否 @ 或直接回复了 Bot，以及 Muse 平台的收件钩子是否已启用。
+- 网关就绪但任务没有回应时，检查配置里的发件人列表、主频道消息是否 @ 或直接回复了 Bot，以及 Muse 平台的收件钩子是否已启用。

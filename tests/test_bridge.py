@@ -154,12 +154,33 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
                 "type": 19, "message_reference": {"message_id": "90"},
                 "referenced_message": {"author": {"id": "12"}},
             },
+            message(108, author="99", bot=True, mentions=("12",)),
         ]
         for seq, msg in enumerate(messages + [messages[-1]]):
             await gateway.handle(ws, {"op": 0, "s": seq, "t": "MESSAGE_CREATE", "d": msg})
-        self.assertEqual(list(self.inbox.records()), ["102", "103", "104", "105", "107"])
+        self.assertEqual(list(self.inbox.records()), ["102", "103", "104", "105", "107", "108"])
         self.assertEqual(self.inbox.poll()[1]["message_ids"], ["104", "105", "107"])
         gateway.api.get.assert_not_called()
+
+    async def test_default_sender_access_accepts_members_and_addressed_bots(self):
+        cfg = BridgeConfig(
+            guild_id="10", channel_id="11", bot_user_id="12",
+            token_file=self.cfg.token_file, state_dir=self.cfg.state_dir,
+        )
+        inbox = Inbox(cfg)
+        gateway = Gateway(cfg, inbox, "dummy")
+        gateway.parents["20"] = "11"
+        messages = [
+            message(101, author="98", mentions=("12",)),
+            message(102, author="99", bot=True, mentions=("12",)),
+            message(103, channel="20", author="98"),
+            message(104, channel="20", author="99", bot=True),
+            message(105, author="98"),
+            message(106, author="12", bot=True, mentions=("12",)),
+        ]
+        for msg in messages:
+            await gateway.live_message(msg)
+        self.assertEqual(inbox.poll()[1]["message_ids"], ["101", "102", "103"])
 
     async def test_failed_presence_reply_is_kept_for_the_worker(self):
         self.gateway.api.request.side_effect = DiscordHTTPError(500, {})
@@ -306,6 +327,24 @@ class RestTests(unittest.TestCase):
                 cfg = load_config()
             self.assertEqual(cfg.allowed_user_ids, {"13", "15"})
             self.assertEqual(cfg.state_dir, path.parent / "relative state")
+
+    def test_sender_defaults_and_explicit_empty_bot_allowlist(self):
+        template = Path(__file__).resolve().parents[1] / "config" / "bridge.example.json"
+        raw = json.loads(template.read_text(encoding="utf-8"))
+        raw.update(guild_id="10", channel_id="11", bot_user_id="12")
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "bridge.json"
+            with patch("bridge_config.CONFIG_FILE", path):
+                path.write_text(json.dumps(raw), encoding="utf-8")
+                cfg = load_config()
+                self.assertFalse(cfg.allowed_user_ids)
+                self.assertIsNone(cfg.allowed_bot_ids)
+                del raw["allowed_bot_ids"]
+                path.write_text(json.dumps(raw), encoding="utf-8")
+                self.assertIsNone(load_config().allowed_bot_ids)
+                raw["allowed_bot_ids"] = []
+                path.write_text(json.dumps(raw), encoding="utf-8")
+                self.assertEqual(load_config().allowed_bot_ids, frozenset())
 
 
 if __name__ == "__main__":

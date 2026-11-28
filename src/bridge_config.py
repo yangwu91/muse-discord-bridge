@@ -18,7 +18,7 @@ class BridgeConfig:
     token_file: Path
     state_dir: Path
     allowed_user_ids: frozenset[str] = frozenset()
-    allowed_bot_ids: frozenset[str] = frozenset()
+    allowed_bot_ids: frozenset[str] | None = None
     api_base: str = API_BASE
     gateway_intents: int = 33281  # GUILDS | GUILD_MESSAGES | MESSAGE_CONTENT
     proxy: str = ""
@@ -55,6 +55,7 @@ def load_config() -> BridgeConfig:
         allowed_users = _id_set(raw.get("allowed_user_ids", []))
         if raw.get("owner_user_id"):
             allowed_users.add(discord_id(raw["owner_user_id"]))
+        allowed_bots = raw.get("allowed_bot_ids")
         api_base = raw.get("api_base", API_BASE).rstrip("/")
         api = urlsplit(api_base)
         if api.scheme != "https" or api.netloc != "discord.com" or api.query or api.fragment:
@@ -66,7 +67,7 @@ def load_config() -> BridgeConfig:
             token_file=_path(raw["token_file"]),
             state_dir=_path(raw.get("state_dir", "state")),
             allowed_user_ids=frozenset(allowed_users),
-            allowed_bot_ids=frozenset(_id_set(raw.get("allowed_bot_ids", []))),
+            allowed_bot_ids=None if allowed_bots is None else frozenset(_id_set(allowed_bots)),
             api_base=api_base,
             gateway_intents=int(raw.get("gateway_intents", 33281)),
             proxy=raw.get("proxy") or "",

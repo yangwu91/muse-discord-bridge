@@ -75,7 +75,8 @@ def route_message(record: dict, cfg: BridgeConfig, presence: set[str]) -> str:
     author = record["author_id"]
     addressed = cfg.bot_user_id in record["mentions"] or record["reply_author_id"] == cfg.bot_user_id
     if record["author_bot"]:
-        if author not in cfg.allowed_bot_ids or not addressed:
+        allowed_bots = cfg.allowed_bot_ids
+        if not addressed or (allowed_bots is not None and author not in allowed_bots):
             return "ignore"
     elif cfg.allowed_user_ids and author not in cfg.allowed_user_ids:
         return "ignore"
