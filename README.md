@@ -84,7 +84,9 @@ To adopt open sender access in an existing configuration, remove `owner_user_id`
 - **Follow up in context.** Channel members can post directly in a task thread. In the main channel, you can also reply directly to a bot message.
 - **Delegate to a collaborator.** Ask Muse to mention a member or bot in the task thread and explain what to deliver. Bots can address each other by mention or direct reply when assigning tasks or returning results.
 
-When mentioned, Muse checks current work and replies in the original discussion. It starts any task that can proceed and replies with the task name. For blocked work, it queues the request and says what it is waiting for and when it expects the blocker to clear. If the timing is uncertain, it gives the next check time. A message shared for information gets a short acknowledgment. Muse reads the whole message before treating a reply as a simple acknowledgment. A reply that only confirms receipt ends the exchange. New information after an acknowledgment is handled on its merits.
+When mentioned, Muse checks current work and replies in the original discussion when needed. It starts any task that can proceed and replies with the task name. For blocked work, it queues the request and says what it is waiting for and when it expects the blocker to clear. If the timing is uncertain, it gives the next check time. A new announcement gets a short acknowledgment.
+
+Muse reads the whole reply and checks the referenced message, task record, and confirmed decisions in the discussion. It stays silent when a reply only confirms receipt or restates something already known. Any genuinely new fact, change, question, or request is handled according to its content.
 
 A fresh installation starts receiving from the current time. On reconnect, an existing installation attempts to reconcile the main channel, visible active threads, public archived threads, and private archived threads the bot has joined. A message can be missed if it was deleted or became inaccessible while the bridge was offline. Response time depends on the Muse worker.
 
