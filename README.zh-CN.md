@@ -21,7 +21,7 @@ git clone https://github.com/yangwu91/muse-discord-bridge.git
 
 把守护部署作为安装的一部分。运行 bash deploy/install.sh 安装、启用并启动系统级服务 muse-discord-bridge.service。Muse 整机替换时可能清掉这个服务定义。在 Muse 平台自带的调度器中，创建或更新能跨机器刷新保留的 muse-discord-bridge-recovery，每 10 分钟运行一次（*/10 * * * *）。按 deploy/cron/recovery.md 填写任务正文，用 Bash 调用持久工作区里 deploy/recover.sh 的绝对路径。确认服务和平台任务都已启用，手动运行一次已保存的看守，核对退出码 0、网关心跳和历史回补。日常检查和恢复成功时静默，重试失败或致命配置问题按原因只报一次，报告时隐去密钥。
 
-用项目的绝对路径、deploy/hooks/discord-inbox.sh 和 deploy/hooks/worker.md 创建或更新每 15 秒一次的 Muse 收件钩子。试运行钩子、核对 Bot 身份，并告诉我安装和守护验收结果。
+用项目的绝对路径、deploy/hooks/discord-inbox.sh 和最新版 deploy/hooks/worker.md 创建或更新每 15 秒一次的 Muse 收件钩子，启用其中的提及回执和任务排队规则。试运行钩子、核对 Bot 身份，并告诉我安装和守护验收结果。
 ```
 
 ## 安装前准备
@@ -54,7 +54,7 @@ bash deploy/install.sh --prepare
 | `guild_id`、`channel_id` | Discord 服务器和协作频道的数字 ID |
 | `bot_user_id` | Discord Bot 的用户 ID |
 | `allowed_user_ids` | 默认为 `[]`，频道成员都可唤醒 Muse。填入成员 ID 时只允许指定成员 |
-| `allowed_bot_ids` | 默认为 `null`，频道内其他 Bot 都可通过 @ 或直接回复唤醒 Muse。填入 Bot ID 时只允许指定 Bot，设为 `[]` 会关闭 Bot 唤醒 |
+| `allowed_bot_ids` | 默认为 `null`，频道内其他 Bot 可通过 @、`@everyone` 或直接回复唤醒 Muse。填入 Bot ID 时只允许指定 Bot，设为 `[]` 会关闭 Bot 唤醒 |
 | `token_file`、`state_dir` | 裸 token 文件和状态目录。相对路径从项目根目录解析，默认状态目录为 `state/` |
 | `proxy` | Muse 出网需要的 HTTP(S) 代理地址，留空时沿用进程环境 |
 | `fastpath` | 可配置主频道简单问候的快捷回复、额外触发词和冷却时间 |
@@ -80,9 +80,11 @@ Muse 整机替换时，监听进程会停止，`/etc/systemd/system/` 里的服�
 ## 在 Discord 里使用
 
 - **确认连接**。在主频道发 `@你的机器人 在吗？`。简单问候会收到快捷回复，实质请求会进入 Muse worker。
-- **提问或派单**。例如发 `@你的机器人 请整理这周的会议决议，列出负责人和截止日期`。短问题在原消息下回复，长任务在对应子区确认、汇报和交付。
+- **提问或派单**。例如发 `@你的机器人 请整理这周的会议决议，列出负责人和截止日期`。Discord 的 `@everyone` 同样会触发。短问题在原消息下回复，长任务在对应子区汇报和交付。
 - **追问或调整要求**。频道成员可直接在任务子区继续讨论。主频道也支持直接回复机器人原消息。
 - **委派给协作者**。让 Muse 在任务子区 @ 具体成员或 Bot，并说明交付要求。Bot 之间互派任务和交付时，明确 @ 对方或直接回复对方发出的任务消息。
+
+被 @ 后，Muse 会先检查已有任务，并在原讨论回执。能开始就直接着手，回复「收到，〈任务名〉开始」。确实被阻塞时，Muse 会把新任务排队，说明在等什么及预计解除时间。时间暂不确定时，给出下次检查时间。单纯通知回复「收到」。对方的纯回执到此为止。Muse 会读完全文，「收到」后还有新信息时会继续处理。
 
 刚安装时从当前时间开始接收。已运行的安装会在重连后尝试补收主频道、可见的活跃子区、公开归档子区及 Bot 已加入的私有归档子区。离线期间已删除或失去读取权限的消息可能无法补收。任务响应时间取决于 Muse worker。
 
@@ -103,4 +105,4 @@ Muse 整机替换时，监听进程会停止，`/etc/systemd/system/` 里的服�
 
 - `systemctl status muse-discord-bridge.service` 查看服务状态，`journalctl -u muse-discord-bridge.service -n 50 --no-pager` 查看日志。
 - 在配置的状态目录查看 `gateway_status.json`。正常时 `ready` 和 `history_ready` 都为 `true`。`4004` 指向 Bot token，`4013` 或 `4014` 指向 Gateway intents。修正后用 `systemctl restart muse-discord-bridge.service` 重启。
-- 网关就绪但任务没有回应时，检查配置里的发件人列表、主频道消息是否 @ 或直接回复了 Bot，以及 Muse 平台的收件钩子是否已启用。
+- 网关就绪但任务没有回应时，检查配置里的发件人列表、主频道消息是否 @ 或直接回复了 Bot，以及 Muse 平台的收件钩子是否已启用并采用新版 worker 指令。

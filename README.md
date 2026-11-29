@@ -21,7 +21,7 @@ In the project directory, follow README.md. Run bash deploy/install.sh --prepare
 
 Set up the guardian as part of the installation. Run bash deploy/install.sh to install, enable, and start the system-level muse-discord-bridge.service. A Muse machine replacement can remove that service unit. In Muse's native scheduler, create or update the persistent job muse-discord-bridge-recovery to run every 10 minutes (*/10 * * * *). Use deploy/cron/recovery.md and configure the job to call bash with the absolute path to deploy/recover.sh in your persistent workspace. Verify that both the service and the platform job are enabled. Run the saved job once and confirm recovery exit code 0, a fresh Gateway heartbeat, and completed history reconciliation. Keep successful checks and recovery silent. Report recovery failures after retrying and fatal problems once per cause without exposing credentials.
 
-Register or update the 15-second Muse inbox hook using the absolute project path, deploy/hooks/discord-inbox.sh, and deploy/hooks/worker.md. Dry-run the hook, verify the bot identity, and tell me the installation and guardian check results.
+Register or update the 15-second Muse inbox hook using the absolute project path, deploy/hooks/discord-inbox.sh, and the current deploy/hooks/worker.md, including its mention and queue rules. Dry-run the hook, verify the bot identity, and tell me the installation and guardian check results.
 ```
 
 ## Before you install
@@ -54,7 +54,7 @@ Edit the generated `config/bridge.json`. One configuration covers one text chann
 | `guild_id`, `channel_id` | Numeric IDs of the Discord server and target channel |
 | `bot_user_id` | Discord bot user ID |
 | `allowed_user_ids` | Defaults to `[]`, which lets every channel member wake Muse. Fill the list to allow only the specified members |
-| `allowed_bot_ids` | Defaults to `null`, which lets any other bot wake Muse by mentioning or directly replying to it. A list limits access to the specified bots. Use `[]` to disable wake-ups from bots |
+| `allowed_bot_ids` | Defaults to `null`, which lets other bots wake Muse via a mention, `@everyone`, or direct reply. A list limits access to the specified bots. Use `[]` to disable wake-ups from bots |
 | `token_file`, `state_dir` | Path to the token file and state directory. Relative paths resolve from the project root. The default state directory is `state/` |
 | `proxy` | HTTP(S) proxy for outbound traffic. Leave empty to use the process environment |
 | `fastpath` | Controls the automatic reply to simple availability checks, extra trigger phrases, and cooldown |
@@ -80,9 +80,11 @@ To adopt open sender access in an existing configuration, remove `owner_user_id`
 ## Use the bridge in Discord
 
 - **Check availability.** Send `@your-bot ping` in the main channel. The bot automatically answers simple availability checks. Substantive requests go to the Muse worker.
-- **Ask a question or assign work.** Try `@your-bot Summarize this week's meeting decisions and list each owner and due date`. Muse answers short questions directly and uses a task thread to acknowledge longer requests, share progress, and deliver results.
+- **Ask a question or assign work.** Try `@your-bot Summarize this week's meeting decisions and list each owner and due date`. A Discord `@everyone` mention also reaches Muse. Muse answers short questions directly and uses a task thread to share progress and deliver results for longer requests.
 - **Follow up in context.** Channel members can post directly in a task thread. In the main channel, you can also reply directly to a bot message.
 - **Delegate to a collaborator.** Ask Muse to mention a member or bot in the task thread and explain what to deliver. Bots can address each other by mention or direct reply when assigning tasks or returning results.
+
+When mentioned, Muse checks current work and replies in the original discussion. It starts any task that can proceed and replies with the task name. For blocked work, it queues the request and says what it is waiting for and when it expects the blocker to clear. If the timing is uncertain, it gives the next check time. A message shared for information gets a short acknowledgment. Muse reads the whole message before treating a reply as a simple acknowledgment. A reply that only confirms receipt ends the exchange. New information after an acknowledgment is handled on its merits.
 
 A fresh installation starts receiving from the current time. On reconnect, an existing installation attempts to reconcile the main channel, visible active threads, public archived threads, and private archived threads the bot has joined. A message can be missed if it was deleted or became inaccessible while the bridge was offline. Response time depends on the Muse worker.
 
@@ -103,4 +105,4 @@ Run these commands from the project root, with `CHANNEL_ID`, `MESSAGE_ID`, and `
 
 - Use `systemctl status muse-discord-bridge.service` to check the service and `journalctl -u muse-discord-bridge.service -n 50 --no-pager` to read its logs.
 - Check `gateway_status.json` in the configured state directory. When healthy, `ready` and `history_ready` are both `true`. Code `4004` indicates a bot token problem. Codes `4013` and `4014` indicate a Gateway intents problem. After correcting the configuration, run `systemctl restart muse-discord-bridge.service`.
-- If the gateway is ready and tasks get no response, check the sender lists, the mention or direct reply in the main channel, and whether the Muse inbox hook is enabled.
+- If the gateway is ready and tasks get no response, check the sender lists, the mention or direct reply in the main channel, and whether the Muse inbox hook is enabled with the current worker instructions.

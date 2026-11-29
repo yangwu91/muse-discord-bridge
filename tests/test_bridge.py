@@ -53,11 +53,62 @@ class InboxTests(unittest.TestCase):
         self.assertEqual(self.inbox.poll()[0], "silent")
         lease = self.inbox.claim(first)
         self.assertEqual([message["id"] for message in lease["messages"]], first)
-        self.assertIsNone(self.inbox.claim(second)["lease_id"])
+        self.assertEqual(self.inbox.poll()[1]["message_ids"], second)
+        self.assertEqual(self.inbox.poll()[0], "silent")
+        later_lease = self.inbox.claim(first + second)
+        self.assertEqual([message["id"] for message in later_lease["messages"]], second)
+        self.assertEqual([message["id"] for message in later_lease["active_messages"]], first)
         self.inbox.update_claim("done", lease["lease_id"], first[:4])
         self.assertEqual(self.inbox.poll()[0], "silent")
+        with self.assertRaisesRegex(ValueError, "outside this active lease"):
+            self.inbox.update_claim("done", lease["lease_id"], second)
         self.inbox.update_claim("done", lease["lease_id"], first[4:])
-        self.assertEqual(self.inbox.poll()[1]["message_ids"], second)
+        self.inbox.update_claim("done", later_lease["lease_id"], second)
+        self.assertEqual(self.inbox.poll()[0], "silent")
+
+    def test_partial_claim_preserves_the_wake_for_remaining_ids(self):
+        self.inbox.add_many([{"id": str(mid)} for mid in range(100, 112)])
+        self.assertEqual(self.inbox.poll()[1]["message_ids"], [str(mid) for mid in range(100, 110)])
+        self.inbox.claim(["100"])
+        self.assertEqual(self.inbox.poll()[0], "silent")
+
+        # A running worker can accept the oldest ready batch before waiting on a long operation.
+        claim = self.inbox.claim([])
+        self.assertEqual([msg["id"] for msg in claim["messages"]],
+                         [str(mid) for mid in range(101, 111)])
+        self.assertEqual(self.inbox.poll()[1]["message_ids"], ["111"])
+
+    def test_deferred_message_wakes_after_its_blockers_finish(self):
+        self.inbox.add_many([{"id": mid} for mid in ("100", "101", "102")])
+        blockers = self.inbox.claim(["100", "101"])["lease_id"]
+        pending = self.inbox.claim(["102"])["lease_id"]
+        with self.assertRaisesRegex(ValueError, "outside this active lease"):
+            self.inbox.defer(blockers, "102", 300, ["101"])
+        queued = self.inbox.defer(pending, "102", 300, ["100", "101"])
+        fresh = Inbox(self.inbox.cfg)
+        self.assertEqual(fresh.poll()[0], "silent")
+        fresh.update_claim("done", blockers, ["100"])
+        self.assertEqual(fresh.poll()[0], "silent")
+        fresh.update_claim("done", blockers, ["101"])
+        self.assertEqual(fresh.poll()[1]["message_ids"], ["102"])
+        resumed = fresh.claim(["102"])
+        self.assertEqual(resumed["messages"][0]["deferred"], queued)
+        fresh.update_claim("done", resumed["lease_id"], ["102"])
+        self.assertEqual(read_json(fresh.deferred), {})
+        self.assertEqual(fresh.poll()[0], "silent")
+
+    def test_deferred_message_rechecks_on_schedule_with_other_work_active(self):
+        self.inbox.add_many([{"id": "100"}, {"id": "101"}])
+        now = time.time()
+        with patch("bridge_state.time.time", return_value=now):
+            work = self.inbox.claim(["100"])["lease_id"]
+            new = self.inbox.claim(["101"])["lease_id"]
+            self.inbox.defer(new, "101", 60, [])
+            self.assertEqual(self.inbox.poll()[0], "silent")
+        with patch("bridge_state.time.time", return_value=now + 60):
+            self.assertEqual(self.inbox.poll()[1]["message_ids"], ["101"])
+            self.assertEqual(self.inbox.claim(["101"])["active_messages"], [{"id": "100"}])
+            self.inbox.update_claim("done", work, ["100"])
 
     def test_crashed_worker_and_legacy_claims_expire(self):
         self.inbox.add({"id": "123"})
@@ -197,6 +248,30 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
         self.gateway.api.request.assert_not_called()
         self.assertEqual(self.inbox.poll()[1]["message_ids"], ["101"])
 
+    async def test_everyone_uses_discord_metadata_and_sender_permissions(self):
+        gateway = self.gateway
+        messages = [
+            {**message(101, content="@everyone The meeting room changed"), "mention_everyone": True},
+            {**message(102, author="55", content="@everyone new task"), "mention_everyone": True},
+            message(103, content="The text `@everyone` is a Discord mention format"),
+            {**message(104, author="14", bot=True), "mention_everyone": True},
+            {**message(105, author="99", bot=True), "mention_everyone": True},
+        ]
+        for msg in messages:
+            await gateway.live_message(msg)
+        self.assertEqual(self.inbox.poll()[1]["message_ids"], ["101", "104"])
+        self.assertTrue(self.inbox.records()["101"]["mention_everyone"])
+        self.assertFalse(self.inbox.records()["103"]["mention_everyone"])
+        gateway.api.request.assert_not_called()
+
+    async def test_acknowledgments_reach_the_worker_with_the_full_message(self):
+        contents = ["<@12> 收到", "<@12> 收到，交付时间改到了周五"]
+        for mid, content in enumerate(contents, 101):
+            await self.gateway.live_message(message(mid, mentions=("12",), content=content))
+        claimed = self.inbox.claim(["101", "102"])
+        self.assertEqual([msg["content"] for msg in claimed["messages"]], contents)
+        self.gateway.api.request.assert_not_called()
+
     async def test_reconciliation_keeps_checkpoint_when_failed_and_deduplicates(self):
         gateway = self.gateway
         gateway.connected = True
@@ -206,7 +281,10 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
         gateway.history_after = snowflake_at(time.time() - 120)
         self.inbox.update_status(history_after=str(gateway.history_after))
         failed_cursor = str(gateway.history_after)
-        recovered = [message(101, mentions=("12",)), message(102, mentions=("12",))]
+        recovered = [
+            {**message(101, content="@everyone New task"), "mention_everyone": True},
+            message(102, mentions=("12",)),
+        ]
 
         def fetch(_api, _cfg, after, _before):
             self.assertEqual(str(after), failed_cursor)
@@ -230,6 +308,7 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
                 runner.cancel()
                 await asyncio.gather(runner, return_exceptions=True)
         self.assertEqual(list(self.inbox.records()), ["102", "101"])
+        self.assertEqual(self.inbox.poll()[1]["message_ids"], ["101", "102"])
 
 
 class HistoryTests(unittest.TestCase):

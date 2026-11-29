@@ -61,6 +61,7 @@ def to_record(message: dict, cfg: BridgeConfig, *, backfilled: bool = False) -> 
         "author_bot": bool(author.get("bot") or message.get("webhook_id")),
         "content": message.get("content") or "",
         "mentions": [str(item["id"]) for item in message.get("mentions", [])],
+        "mention_everyone": message.get("mention_everyone") is True,
         "reply_to": reference.get("message_id"),
         "reply_author_id": (referenced.get("author") or {}).get("id"),
         "has_extra": any(message.get(key) for key in (
@@ -73,7 +74,12 @@ def to_record(message: dict, cfg: BridgeConfig, *, backfilled: bool = False) -> 
 
 def route_message(record: dict, cfg: BridgeConfig, presence: set[str]) -> str:
     author = record["author_id"]
-    addressed = cfg.bot_user_id in record["mentions"] or record["reply_author_id"] == cfg.bot_user_id
+    broadcast = record.get("mention_everyone", False)
+    addressed = (
+        broadcast
+        or cfg.bot_user_id in record["mentions"]
+        or record["reply_author_id"] == cfg.bot_user_id
+    )
     if record["author_bot"]:
         allowed_bots = cfg.allowed_bot_ids
         if not addressed or (allowed_bots is not None and author not in allowed_bots):
@@ -86,6 +92,7 @@ def route_message(record: dict, cfg: BridgeConfig, presence: set[str]) -> str:
         return "ignore"
     if (
         cfg.fastpath_enabled
+        and not broadcast
         and not record["reply_to"]
         and not record["has_extra"]
         and set(record["mentions"]) == {cfg.bot_user_id}

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""File-backed inbox, wake batching, and worker leases."""
+"""File-backed inbox, wake batching, worker leases, and deferred messages."""
 import argparse
 import fcntl
 import json
@@ -57,6 +57,7 @@ class Inbox:
         self.messages = self.directory / "inbox.jsonl"
         self.processed = self.directory / "processed_ids.txt"
         self.claims = self.directory / "claims.json"
+        self.deferred = self.directory / "deferred.json"
         self.wakes = self.directory / "wake_state.json"
         self.status = self.directory / "gateway_status.json"
 
@@ -114,8 +115,7 @@ class Inbox:
         with self.lock():
             append_lines(self.processed, mid)
 
-    def _active_claims(self, now: float) -> dict:
-        done = self._ids(self.processed)
+    def _active_claims(self, now: float, done: set[str]) -> dict:
         claims = {
             mid: claim for mid, claim in read_json(self.claims).items()
             if mid not in done and isinstance(claim, dict)
@@ -132,11 +132,18 @@ class Inbox:
                 claims.setdefault(mid, {"until": until})
         return claims
 
-    def _pending(self, now: float) -> dict[str, dict]:
-        done = self._ids(self.processed)
+    @staticmethod
+    def _pending(
+        now: float, done: set[str], records: dict[str, dict], deferred: dict[str, dict],
+    ) -> dict[str, dict]:
+        waiting = {
+            mid for mid, entry in deferred.items()
+            if entry["retry_at"] > now
+            and (not entry["blocked_by"] or not done.issuperset(entry["blocked_by"]))
+        }
         return {
-            mid: record for mid, record in self.records().items()
-            if mid not in done
+            mid: record for mid, record in records.items()
+            if mid not in done and mid not in waiting
             and not record.get("handled")
             and record.get("available_at", 0) <= now
         }
@@ -144,14 +151,15 @@ class Inbox:
     def poll(self, *, dry_run: bool = False) -> tuple[str, dict]:
         with self.lock():
             now = time.time()
-            pending = self._pending(now)
-            claims = self._active_claims(now)
+            done = self._ids(self.processed)
+            pending = self._pending(now, done, self.records(), read_json(self.deferred))
+            claims = self._active_claims(now, done)
             available = sorted(pending.keys() - claims.keys(), key=int)
             waiting = read_json(self.wakes)
             waiting_ids = set(waiting.get("ids", []))
             expires = waiting.get("at", 0) + self.cfg.wake_retry_secs
             batch = []
-            if not claims and not (waiting_ids.intersection(available) and expires > now):
+            if not (waiting_ids.intersection(available) and expires > now):
                 batch = available[:BATCH_SIZE]
                 if batch and not dry_run:
                     write_json(self.wakes, {"ids": batch, "at": now})
@@ -163,44 +171,84 @@ class Inbox:
     def claim(self, ids: list[str]) -> dict:
         with self.lock():
             now = time.time()
-            pending = self._pending(now)
-            if self._active_claims(now):
-                return {"lease_id": None, "messages": []}
-            selected = [mid for mid in dict.fromkeys(ids) if mid in pending][:BATCH_SIZE]
+            done = self._ids(self.processed)
+            records = self.records()
+            deferred = read_json(self.deferred)
+            claims = self._active_claims(now, done)
+            pending = self._pending(now, done, records, deferred)
+            available = pending.keys() - claims.keys()
+            candidates = dict.fromkeys(ids) if ids else sorted(available, key=int)
+            selected = [mid for mid in candidates if mid in available][:BATCH_SIZE]
             if not selected:
                 return {"lease_id": None, "messages": []}
             lease = uuid4().hex
             expires = now + self.cfg.claim_ttl_secs
-            write_json(self.claims, {
-                mid: {"lease_id": lease, "until": expires} for mid in selected
-            })
-            if self.wakes.exists():
-                self.wakes.unlink()
+            active = [records[mid] for mid in sorted(claims.keys() & records.keys(), key=int)]
+            claims.update({mid: {"lease_id": lease, "until": expires} for mid in selected})
+            self._save_claims(claims)
+            notified = read_json(self.wakes)
+            notified_ids = notified.get("ids", [])
+            remaining = [mid for mid in notified_ids if mid not in selected]
+            if remaining != notified_ids:
+                if remaining:
+                    write_json(self.wakes, {**notified, "ids": remaining})
+                else:
+                    self.wakes.unlink(missing_ok=True)
             return {
                 "lease_id": lease,
                 "expires_at": expires,
-                "messages": [pending[mid] for mid in selected],
+                "messages": [{**pending[mid], "deferred": deferred.get(mid)} for mid in selected],
+                "active_messages": active,
             }
+
+    def _save_claims(self, claims: dict) -> None:
+        write_json(self.claims, {mid: claim for mid, claim in claims.items() if "lease_id" in claim})
+
+    def defer(self, lease: str, mid: str, retry_in: int, blocked_by: list[str]) -> dict:
+        if retry_in <= 0:
+            raise ValueError("--retry-in must be a positive number of seconds")
+        if mid in blocked_by:
+            raise ValueError("a message cannot block itself")
+        with self.lock():
+            now = time.time()
+            claims = self._active_claims(now, self._ids(self.processed))
+            if claims.get(mid, {}).get("lease_id") != lease:
+                raise ValueError("message is outside this active lease")
+            deferred = read_json(self.deferred)
+            entry = {"retry_at": now + retry_in, "blocked_by": list(dict.fromkeys(blocked_by))}
+            deferred[mid] = entry
+            # Save the retry before releasing the lease so a crash leaves the message recoverable.
+            write_json(self.deferred, deferred)
+            del claims[mid]
+            self._save_claims(claims)
+            return entry
 
     def update_claim(self, action: str, lease: str, ids: list[str]) -> list[str]:
         with self.lock():
             now = time.time()
-            claims = self._active_claims(now)
+            done = self._ids(self.processed)
+            claims = self._active_claims(now, done)
             held = {mid for mid, claim in claims.items() if claim.get("lease_id") == lease}
             selected = set(ids) if ids else held
-            already_done = self._ids(self.processed) if action == "done" else set()
+            already_done = done if action == "done" else set()
             if not selected <= held | already_done:
                 raise ValueError("one or more messages are outside this active lease")
             if not selected:
                 raise ValueError("no messages remain in this active lease")
-            if action == "done" and (new := selected - already_done):
-                append_lines(self.processed, *sorted(new, key=int))
+            if action == "done":
+                if new := selected - already_done:
+                    append_lines(self.processed, *sorted(new, key=int))
+                deferred = read_json(self.deferred)
+                if selected & deferred.keys():
+                    write_json(self.deferred, {
+                        mid: entry for mid, entry in deferred.items() if mid not in selected
+                    })
             for mid in selected & held:
                 if action == "renew":
                     claims[mid]["until"] = now + self.cfg.claim_ttl_secs
                 else:
                     del claims[mid]
-            write_json(self.claims, {mid: claim for mid, claim in claims.items() if "lease_id" in claim})
+            self._save_claims(claims)
             return sorted(selected, key=int)
 
     def update_status(self, **fields: object) -> None:
@@ -236,7 +284,14 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("poll").add_argument("--dry-run", action="store_true")
-    commands.add_parser("claim").add_argument("ids", nargs="+", type=discord_id)
+    commands.add_parser("claim").add_argument(
+        "ids", nargs="*", type=discord_id, help="message IDs (default: oldest ready batch)",
+    )
+    defer = commands.add_parser("defer")
+    defer.add_argument("lease_id")
+    defer.add_argument("id", type=discord_id)
+    defer.add_argument("--retry-in", required=True, type=int, metavar="SECONDS")
+    defer.add_argument("--blocked-by", action="append", type=discord_id, default=[], metavar="ID")
     health = commands.add_parser("health")
     health.add_argument("pid", type=int)
     health.add_argument("--invocation-id")
@@ -259,6 +314,8 @@ def main() -> int:
             return code
         if args.command == "claim":
             result = inbox.claim(args.ids)
+        elif args.command == "defer":
+            result = inbox.defer(args.lease_id, args.id, args.retry_in, args.blocked_by)
         else:
             result = {"message_ids": inbox.update_claim(args.command, args.lease_id, args.ids)}
         print(json.dumps(result, ensure_ascii=False))
